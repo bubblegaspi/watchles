@@ -74,7 +74,7 @@ pub fn vigila_bateria() -> Fin {
                 .map(|o| {
                     o.values()
                         .filter_map(|i| {
-                            bateria(|a, b| Some(i.iter().find(|x| x.0.as_str() == a)?.1.get(b)?))
+                            bateria(|a, b| i.iter().find(|x| x.0.as_str() == a)?.1.get(b))
                         })
                         .collect()
                 })
