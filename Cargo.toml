@@ -1,0 +1,19 @@
+[package]
+name = "watchles"
+version = "0.1.0"
+edition = "2024"
+description = "Un solo proceso que vigila el equipo (volumen, música, USB, sensores…) y se lo cuenta a la shell"
+license = "MIT"
+
+[dependencies]
+exif = { package = "kamadak-exif", version = "0.6" }
+imagesize = "0.14"
+libc = "0.2"
+libpulse-binding = "2"
+rustix = { version = "1", features = ["event", "fs", "net", "pipe"] }
+serde_json = "1"
+udev = "0.9"
+zbus = "5"
+
+[profile.release]
+incremental = true
