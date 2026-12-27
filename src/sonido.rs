@@ -7,12 +7,14 @@ use libpulse_binding as pulse;
 use pulse::callbacks::ListResult;
 use pulse::context::subscribe::{Facility, InterestMaskSet, Operation};
 use pulse::context::{Context, FlagSet, State};
-use pulse::mainloop::standard::{IterateResult, Mainloop};
+use pulse::mainloop::standard::Mainloop;
+use pulse::time::MicroSeconds;
 use pulse::volume::Volume;
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
 use std::process::{Command, Stdio};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 /// Lo que se sabe del sonido en un momento.
 #[derive(Clone, Default, Debug, PartialEq)]
@@ -24,6 +26,8 @@ struct Foto {
 
 #[derive(Clone, Default, Debug, PartialEq)]
 struct Salida {
+    /// Distinto cada vez que aparece, aunque sea la misma: al cambiar de perfil, unos audífonos se van y vuelven.
+    indice: u32,
     nombre: String,
     titulo: String,
     forma: String,
@@ -50,14 +54,24 @@ pub fn vigila() -> Fin {
         .borrow_mut()
         .connect(None, FlagSet::NOAUTOSPAWN, None)
         .map_err(|_| fallo("no hay conexión"))?;
-    let mut girar = |c: &Rc<RefCell<Context>>| match bucle.iterate(true) {
-        IterateResult::Success(_) => match c.borrow().get_state() {
-            State::Failed | State::Terminated => Err(fallo("se cortó la conexión")),
-            e => Ok(e),
-        },
-        _ => Err(fallo("se cortó la conexión")),
+    // Espera a que pase algo, o a la hora dicha.
+    let mut girar = |c: &Contexto, hasta: Option<Instant>| {
+        let falta = hasta.map(|h| {
+            let t = h.saturating_duration_since(Instant::now());
+            MicroSeconds(t.as_micros() as u64 + 1)
+        });
+        let vuelta = bucle
+            .prepare(falta)
+            .and_then(|_| bucle.poll())
+            .and_then(|_| bucle.dispatch());
+        match (vuelta, c.borrow().get_state()) {
+            (Err(_), _) | (_, State::Failed | State::Terminated) => {
+                Err(fallo("se cortó la conexión"))
+            }
+            (_, e) => Ok(e),
+        }
     };
-    while girar(&contexto)? != State::Ready {}
+    while girar(&contexto, None)? != State::Ready {}
 
     let cambio = Rc::new(Cell::new(true));
     {
@@ -75,17 +89,20 @@ pub fn vigila() -> Fin {
     }
     volumen_seguro();
     let mut antes: Option<Foto> = None;
+    let mut espera: Espera = None;
     // Mientras se pregunta pueden llegar más cambios: se vuelve a preguntar al acabar, y así una rueda rápida no hace cola.
     loop {
-        if !cambio.replace(false) {
-            girar(&contexto)?;
+        let hora = espera.map(|e| e.1);
+        if !cambio.replace(false) && hora.is_none_or(|h| Instant::now() < h) {
+            girar(&contexto, hora)?;
             continue;
         }
         let (leido, listo) = preguntar(&contexto);
         while !listo.get() {
-            girar(&contexto)?;
+            girar(&contexto, None)?;
         }
-        let foto = leido.borrow().foto.clone();
+        let mut foto = leido.borrow().foto.clone();
+        asentar(antes.as_ref(), &mut foto, &mut espera, Instant::now());
         for (fuente, ev) in novedades(antes.as_ref(), &foto) {
             aviso(fuente, ev);
         }
@@ -94,6 +111,35 @@ pub fn vigila() -> Fin {
 }
 
 type Contexto = Rc<RefCell<Context>>;
+
+/// Lo que tiene que durar una salida nueva para contarla.
+const ASIENTO: Duration = Duration::from_millis(400);
+
+/// La salida nueva (su índice) que todavía no se cuenta, y a qué hora se contará si sigue ahí.
+type Espera = Option<(u32, Instant)>;
+
+/// Unos audífonos Bluetooth que cambian de perfil (al silenciar el micrófono) desaparecen un momento, y el sonido pasa por
+/// otra salida hasta que vuelven. Mientras una salida nueva no se asienta, la foto sigue con la de antes.
+fn asentar(antes: Option<&Foto>, foto: &mut Foto, espera: &mut Espera, ahora: Instant) {
+    let vieja = antes.and_then(|a| a.salida.as_ref());
+    let (Some(a), Some(s)) = (vieja, &foto.salida) else {
+        *espera = None;
+        return;
+    };
+    if a.indice == s.indice {
+        *espera = None;
+        return;
+    }
+    match *espera {
+        Some((i, hora)) if i == s.indice && ahora >= hora => {
+            *espera = None;
+            return;
+        }
+        Some((i, _)) if i == s.indice => {}
+        _ => *espera = Some((s.indice, ahora + ASIENTO)),
+    }
+    foto.salida = Some(a.clone());
+}
 
 /// Pregunta quién es la salida y la entrada por defecto, y después cómo están. `listo` se pone a cierto al final.
 fn preguntar(c: &Contexto) -> (Rc<RefCell<Leido>>, Rc<Cell<bool>>) {
@@ -120,6 +166,7 @@ fn preguntar(c: &Contexto) -> (Rc<RefCell<Leido>>, Rc<Cell<bool>>) {
                     .unwrap_or_default()
                     .to_string();
                 l2.borrow_mut().foto.salida = Some(Salida {
+                    indice: s.index,
                     nombre: s.name.as_deref().unwrap_or_default().to_string(),
                     titulo,
                     forma: s.proplist.get_str("device.form_factor").unwrap_or_default(),
@@ -178,7 +225,8 @@ fn novedades(antes: Option<&Foto>, foto: &Foto) -> Vec<(&'static str, Value)> {
         if a.nombre != s.nombre {
             v.push(("audio_output", evento_salida(s)));
         }
-        if (a.volumen, a.muda) != (s.volumen, s.muda) {
+        // cada salida (y cada perfil de unos audífonos) tiene su volumen: que sea otro al aparecer no es un cambio
+        if a.indice == s.indice && (a.volumen, a.muda) != (s.volumen, s.muda) {
             v.push(("volume", evento_volumen(s)));
         }
     }
@@ -290,6 +338,44 @@ mod pruebas {
         // sin nada por un momento: ni avisa ni olvida
         assert!(fuentes(&a, &Foto::default()).is_empty());
         assert_eq!(juntar(Some(a.clone()), Foto::default()), a);
+    }
+
+    #[test]
+    fn una_salida_que_se_va_un_momento_no_se_cuenta() {
+        let foto = |indice, nombre, volumen| {
+            let mut s = salida(nombre, volumen, false).unwrap();
+            s.indice = indice;
+            Foto {
+                salida: Some(s),
+                mudo: None,
+            }
+        };
+        let t = Instant::now();
+        let ms = Duration::from_millis;
+        let audifonos = foto(1, "bluez", 94);
+        // se va, pasa por otra y vuelve con otro volumen: nada que decir, y queda la nueva
+        let mut espera = None;
+        for (f, cuando) in [(foto(9, "alsa", 39), 0), (foto(2, "bluez", 50), 70)] {
+            let mut f = f;
+            asentar(Some(&audifonos), &mut f, &mut espera, t + ms(cuando));
+            assert_eq!(f, audifonos);
+        }
+        let mut f = foto(2, "bluez", 50);
+        asentar(Some(&audifonos), &mut f, &mut espera, t + ms(400));
+        assert_eq!(f, audifonos); // la cuenta empezó otra vez al volver
+        let mut f = foto(2, "bluez", 50);
+        asentar(Some(&audifonos), &mut f, &mut espera, t + ms(470));
+        assert_eq!((f.clone(), espera), (foto(2, "bluez", 50), None));
+        assert!(fuentes(&audifonos, &f).is_empty());
+        // y desde ahí el volumen se cuenta como siempre
+        assert_eq!(fuentes(&f, &foto(2, "bluez", 52)), ["volume"]);
+        // un cambio de verdad se cuenta al asentarse, sin el volumen
+        let mut f = foto(9, "alsa", 39);
+        asentar(Some(&audifonos), &mut f, &mut espera, t);
+        assert!(fuentes(&audifonos, &f).is_empty());
+        let mut f = foto(9, "alsa", 39);
+        asentar(Some(&audifonos), &mut f, &mut espera, t + ASIENTO);
+        assert_eq!(fuentes(&audifonos, &f), ["audio_output"]);
     }
 
     #[test]
