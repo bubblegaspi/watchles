@@ -7,11 +7,18 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// Cómo termina una fuente: `Ok` = aquí no hace falta (y por qué); `Err` = falló y hay que volver a intentarlo.
 pub type Fin = Result<String, String>;
 
-/// Solo se cuenta cómo está todo, para la barra: ni un aviso.
+/// Se cuenta cómo está todo, para la barra.
 pub static BARRA: AtomicBool = AtomicBool::new(false);
+
+/// Se dan los avisos.
+pub static AVISOS: AtomicBool = AtomicBool::new(true);
 
 pub fn para_la_barra() -> bool {
     BARRA.load(Ordering::Relaxed)
+}
+
+pub fn con_avisos() -> bool {
+    AVISOS.load(Ordering::Relaxed)
 }
 
 /// Cuenta algo de la barra si ha cambiado.
@@ -23,7 +30,7 @@ pub fn si_cambia(nombre: &str, antes: &mut Option<Value>, ahora: Value) {
 }
 
 pub fn aviso(fuente: &str, ev: Value) {
-    if para_la_barra() {
+    if !con_avisos() {
         return;
     }
     linea(fuente, &ev.to_string());

@@ -20,7 +20,8 @@ Una línea por novedad, en la salida estándar:
 | `- media done motivo` | aquí no hace falta: no se reintenta |
 
 Con `--barra` no da avisos, solo cuenta cómo está todo. Lo usa irishell (`~/Proyectos/irishell`), que lo arranca aparte.
-Además de `sys`, `gpu`, `caps` y `sessions`:
+Con `--barra --avisos` hace las dos cosas a la vez: así lo arranca irishell cuando la shell de Quickshell no está.
+Además de `sys`, `gpu`, `caps` y `sessions`, `--barra` cuenta:
 
 | línea | qué es |
 |---|---|

@@ -6,6 +6,7 @@
 //!   + usb                         y ya funciona otra vez
 //!
 //! `watchles --barra` no da avisos: solo cuenta cómo está todo, con más cosas (sound, bt, mouse, keyboard, recorder, halves).
+//! `watchles --barra --avisos` hace las dos cosas.
 //! `watchles --lista` dice qué fuentes dan avisos. `watchles usb volume` arranca solo esas, para probar.
 
 mod bluetooth;
@@ -61,6 +62,9 @@ const DE_LA_BARRA: &[(&[&str], Fuente)] = &[
     (&["halves"], descargas::vigila_a_medias),
 ];
 
+/// De `HILOS`, los que ya están en `DE_LA_BARRA` con otro nombre: el mismo hilo da también sus avisos.
+const COMPARTIDOS: [&str; 4] = ["volume", "locks", "system", "sessions"];
+
 fn main() {
     let pedidas: Vec<String> = std::env::args().skip(1).collect();
     if pedidas.iter().any(|a| a == "--lista") {
@@ -73,13 +77,23 @@ fn main() {
         nombres.iter().for_each(|n| println!("{n}"));
         return;
     }
-    let barra = pedidas == ["--barra"];
+    let (barra, avisos) = match pedidas.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        ["--barra"] => (true, false),
+        ["--barra", "--avisos"] => (true, true),
+        _ => (false, true),
+    };
     salida::BARRA.store(barra, std::sync::atomic::Ordering::Relaxed);
+    salida::AVISOS.store(avisos, std::sync::atomic::Ordering::Relaxed);
     let elegidos: Vec<_> = if barra { DE_LA_BARRA } else { HILOS }
         .iter()
         .filter(|h| {
             barra || pedidas.is_empty() || h.0.iter().any(|n| pedidas.iter().any(|p| p == n))
         })
+        .chain(
+            HILOS
+                .iter()
+                .filter(|h| barra && avisos && !COMPARTIDOS.contains(&h.0[0])),
+        )
         .collect();
     if elegidos.is_empty() {
         eprintln!(
@@ -168,6 +182,14 @@ mod pruebas {
     fn cada_fallo_espera_mas_hasta_medio_minuto() {
         let s: Vec<u64> = (1..9).map(|n| espera(n).as_secs()).collect();
         assert_eq!(s, [1, 2, 4, 8, 16, 30, 30, 30]);
+    }
+
+    #[test]
+    fn ningun_hilo_se_arranca_dos_veces() {
+        for h in HILOS {
+            let esta = DE_LA_BARRA.iter().any(|b| std::ptr::fn_addr_eq(b.1, h.1));
+            assert_eq!(esta, COMPARTIDOS.contains(&h.0[0]), "{}", h.0[0]);
+        }
     }
 
     #[test]

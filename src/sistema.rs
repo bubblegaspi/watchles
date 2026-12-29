@@ -4,7 +4,7 @@
 use crate::gpu::{Gpu, Lectura};
 use crate::limites::limite;
 use crate::procesos;
-use crate::salida::{Fin, aviso, linea, para_la_barra, si_cambia};
+use crate::salida::{Fin, aviso, con_avisos, linea, para_la_barra, si_cambia};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::ffi::CStr;
@@ -90,7 +90,7 @@ pub fn vigila() -> Fin {
         }
         if avisos <= toca {
             avisos = siguiente(AVISOS);
-            if para_la_barra() {
+            if !con_avisos() {
                 continue; // lo demás es para los avisos
             }
             let pct = usado(&mut tics_avisos);
