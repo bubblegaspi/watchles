@@ -2,7 +2,7 @@
 //! por una sola conexión.
 
 use crate::limites::ayudante;
-use crate::salida::{Fin, aviso};
+use crate::salida::{Fin, aviso, para_la_barra, si_cambia};
 use libpulse_binding as pulse;
 use pulse::callbacks::ListResult;
 use pulse::context::subscribe::{Facility, InterestMaskSet, Operation};
@@ -42,6 +42,9 @@ struct Leido {
     entrada: String,
     foto: Foto,
     entradas: Vec<(String, bool)>,
+    /// Para la barra: cómo se llama cada entrada para quien la lee, y qué programas están escuchando.
+    titulos: Vec<String>,
+    oyen: Vec<String>,
 }
 
 pub fn vigila() -> Fin {
@@ -82,14 +85,16 @@ pub fn vigila() -> Fin {
             }
             cambio.set(true);
         })));
-        c.subscribe(
-            InterestMaskSet::SINK | InterestMaskSet::SOURCE | InterestMaskSet::SERVER,
-            |_| {},
-        );
+        let mut que = InterestMaskSet::SINK | InterestMaskSet::SOURCE | InterestMaskSet::SERVER;
+        if para_la_barra() {
+            que |= InterestMaskSet::SOURCE_OUTPUT;
+        }
+        c.subscribe(que, |_| {});
     }
     volumen_seguro();
     let mut antes: Option<Foto> = None;
     let mut espera: Espera = None;
+    let mut contado = None;
     // Mientras se pregunta pueden llegar más cambios: se vuelve a preguntar al acabar, y así una rueda rápida no hace cola.
     loop {
         let hora = espera.map(|e| e.1);
@@ -103,6 +108,9 @@ pub fn vigila() -> Fin {
         }
         let mut foto = leido.borrow().foto.clone();
         asentar(antes.as_ref(), &mut foto, &mut espera, Instant::now());
+        if para_la_barra() {
+            si_cambia("sound", &mut contado, como_esta(&foto, &leido.borrow()));
+        }
         for (fuente, ev) in novedades(antes.as_ref(), &foto) {
             aviso(fuente, ev);
         }
@@ -157,6 +165,16 @@ fn preguntar(c: &Contexto) -> (Rc<RefCell<Leido>>, Rc<Cell<bool>>) {
         let nombre = l.borrow().salida.clone();
         // Las respuestas llegan en orden: la lista de entradas es la última.
         let i = cc.borrow().introspect();
+        if para_la_barra() {
+            let l = l.clone();
+            i.get_source_output_info_list(move |r| {
+                if let ListResult::Item(s) = r {
+                    let quien = s.proplist.get_str("application.name");
+                    let quien = quien.or_else(|| s.name.as_deref().map(str::to_string));
+                    l.borrow_mut().oyen.push(quien.unwrap_or_default());
+                }
+            });
+        }
         i.get_sink_info_by_name(&nombre, move |r| {
             if let ListResult::Item(s) = r {
                 let titulo = s
@@ -178,11 +196,13 @@ fn preguntar(c: &Contexto) -> (Rc<RefCell<Leido>>, Rc<Cell<bool>>) {
         i.get_source_info_list(move |r| match r {
             ListResult::Item(s) => {
                 let n = s.name.as_deref().unwrap_or_default().to_string();
+                let titulo = s.description.as_deref().unwrap_or(&n).to_string();
+                l3.borrow_mut().titulos.push(titulo);
                 l3.borrow_mut().entradas.push((n, s.mute));
             }
             _ => {
                 let mut l = l3.borrow_mut();
-                l.foto.mudo = microfono(&l.entrada, &l.entradas);
+                l.foto.mudo = microfono(&l.entrada, &l.entradas).map(|i| l.entradas[i].1);
                 fin.set(true);
             }
         });
@@ -196,16 +216,43 @@ fn centesimas(v: Volume) -> u32 {
 
 /// El micrófono de verdad, nunca el inventado por Easy Effects, que pasa a ser el de por defecto cuando no están los
 /// audífonos: la misma elección que `bin/mic`.
-fn microfono(defecto: &str, entradas: &[(String, bool)]) -> Option<bool> {
+fn microfono(defecto: &str, entradas: &[(String, bool)]) -> Option<usize> {
     let falso = defecto.is_empty()
         || defecto.starts_with("easyeffects_")
         || defecto.ends_with(".monitor")
         || defecto.starts_with('@');
-    let es = |f: &dyn Fn(&str) -> bool| entradas.iter().find(|e| f(&e.0)).map(|e| e.1);
+    let es = |f: &dyn Fn(&str) -> bool| entradas.iter().position(|e| f(&e.0));
     if !falso {
         return es(&|n| n == defecto);
     }
     es(&|n| n.starts_with("bluez_input.")).or_else(|| es(&|n| n.starts_with("alsa_input.")))
+}
+
+/// Lo que se le cuenta a la barra: la salida, y el micrófono con si alguien lo está usando.
+fn como_esta(foto: &Foto, l: &Leido) -> Value {
+    let salida = foto.salida.as_ref().map(|s| {
+        json!({"id": s.nombre, "name": s.titulo, "volume": s.volumen as f64 / 100.0, "muted": s.muda})
+    });
+    let micro = microfono(&l.entrada, &l.entradas).map(|i| {
+        let (id, mudo) = &l.entradas[i];
+        json!({"id": id, "name": l.titulos[i], "muted": mudo, "used": !mudo && l.oyen.iter().any(|o| usa(o))})
+    });
+    json!({"sink": salida, "mic": micro})
+}
+
+/// Los que escuchan para medir o para pintar no están usando el micrófono.
+fn usa(quien: &str) -> bool {
+    const NO: [&str; 7] = [
+        "easyeffects",
+        "easy effects",
+        "quickshell",
+        "pavucontrol",
+        "peak detect",
+        "volume control",
+        "cava",
+    ];
+    let q = quien.to_lowercase();
+    !NO.iter().any(|n| q.contains(n))
 }
 
 /// Sin salida o sin micrófono en este momento (PipeWire se reinicia…) se guarda lo último que se supo.
@@ -379,6 +426,36 @@ mod pruebas {
     }
 
     #[test]
+    fn la_barra_sabe_si_alguien_usa_el_microfono() {
+        let foto = Foto {
+            salida: salida("alsa", 45, false),
+            mudo: Some(false),
+        };
+        let mut l = Leido {
+            entrada: "alsa_input.b".into(),
+            entradas: vec![("alsa_input.b".into(), false)],
+            titulos: vec!["Micro".into()],
+            oyen: vec!["cava".into(), "Easy Effects".into()],
+            ..Default::default()
+        };
+        let e = como_esta(&foto, &l);
+        assert_eq!(
+            (&e["sink"]["volume"], &e["sink"]["id"]),
+            (&json!(0.45), &json!("alsa"))
+        );
+        assert_eq!(
+            (&e["mic"]["used"], &e["mic"]["name"]),
+            (&json!(false), &json!("Micro"))
+        );
+        l.oyen.push("Discord".into());
+        assert_eq!(como_esta(&foto, &l)["mic"]["used"], true);
+        l.entradas[0].1 = true; // silenciado no lo oye nadie
+        assert_eq!(como_esta(&foto, &l)["mic"]["used"], false);
+        l.entradas.clear();
+        assert!(como_esta(&foto, &l)["mic"].is_null());
+    }
+
+    #[test]
     fn el_texto_y_el_icono_siguen_al_volumen() {
         let e = |v, m| evento_volumen(&salida("a", v, m).unwrap());
         assert_eq!(e(0, false)["icon"], "\u{f075f}");
@@ -408,9 +485,9 @@ mod pruebas {
             ("bluez_input.c", true),
             ("easyeffects_source", false),
         ]);
-        assert_eq!(microfono("easyeffects_source", &todas), Some(true));
-        assert_eq!(microfono("alsa_input.b", &todas), Some(false));
-        assert_eq!(microfono("", &todas[..2]), Some(false));
+        assert_eq!(microfono("easyeffects_source", &todas), Some(2));
+        assert_eq!(microfono("alsa_input.b", &todas), Some(1));
+        assert_eq!(microfono("", &todas[..2]), Some(1));
         assert_eq!(microfono("alsa_output.a.monitor", &todas[..1]), None);
     }
 }

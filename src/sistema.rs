@@ -4,7 +4,7 @@
 use crate::gpu::{Gpu, Lectura};
 use crate::limites::limite;
 use crate::procesos;
-use crate::salida::{Fin, aviso, linea};
+use crate::salida::{Fin, aviso, linea, para_la_barra, si_cambia};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::ffi::CStr;
@@ -36,6 +36,7 @@ pub fn vigila() -> Fin {
     let inicio = Instant::now();
     let (mut barra, mut avisos, mut calor) = (BARRA, AVISOS, 0);
     let mut medida = Instant::now();
+    let mut grabando = None;
     loop {
         let toca = barra.min(avisos).min(calor);
         std::thread::sleep(Duration::from_secs(toca).saturating_sub(inicio.elapsed()));
@@ -84,8 +85,14 @@ pub fn vigila() -> Fin {
                 );
             }
         }
+        if para_la_barra() && barra > toca {
+            si_cambia("recorder", &mut grabando, grabacion());
+        }
         if avisos <= toca {
             avisos = siguiente(AVISOS);
+            if para_la_barra() {
+                continue; // lo demás es para los avisos
+            }
             let pct = usado(&mut tics_avisos);
             if cpu.suena(pct, limite("cpu", "OSD_CPU_LIMIT", 90.0), USO_CRITICO) {
                 aviso(
@@ -189,6 +196,17 @@ fn caliente(que: &str, t: f64, tope: f64, minuto: &Minuto) -> Value {
         "limit": tope / 100.0, "hist": minuto.datos, "icon": "\u{f050f}",
         "text": format!("{que} {}caliente", if critico { "muy " } else { "" }), "value": t / 100.0,
         "level": if critico { "critical" } else { "warning" }, "timeout": if critico { 4000 } else { 2200 }})
+}
+
+/// El programa que está grabando la pantalla: su número y desde cuándo (ms). `null` si no hay ninguno.
+fn grabacion() -> Value {
+    // El nombre corto no pasa de 15 letras.
+    const GRABAN: [&str; 3] = ["wf-recorder", "wl-screenrec", "gpu-screen-reco"];
+    let graba = |p: &u32| procesos::nombre_corto(*p).is_some_and(|n| GRABAN.contains(&n.as_str()));
+    let Some(pid) = procesos::numeros().filter(graba).min() else {
+        return Value::Null;
+    };
+    json!({"pid": pid, "since": procesos::nacio(pid)})
 }
 
 /// % de procesador desde la última vez que se preguntó.

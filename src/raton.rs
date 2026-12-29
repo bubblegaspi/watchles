@@ -1,8 +1,10 @@
 //! Al ratón ATK le queda poca batería. Hablar con él es cosa de `bin/peripherals`, que ya sabe su idioma: aquí se le pregunta
 //! cada dos minutos.
 
-use crate::limites::{ayudante, limite};
-use crate::salida::{Fin, aviso};
+use crate::carpetas::{LLEGA, Vigia, nombre};
+use crate::limites::{ayudante, limite, sesion};
+use crate::salida::{Fin, aviso, linea, si_cambia};
+use rustix::fs::inotify::WatchFlags;
 use serde_json::{Value, json};
 use std::io::Read;
 use std::process::{Command, Stdio};
@@ -34,6 +36,62 @@ pub fn vigila() -> Fin {
             );
         }
         std::thread::sleep(CADA);
+    }
+}
+
+/// Para la barra: la batería del ratón cada minuto, y `null` cuando lleva tres veces sin contestar.
+pub fn vigila_carga() -> Fin {
+    let programa = ayudante("peripherals");
+    if !programa.exists() {
+        return Ok(format!("no está {}", programa.display()));
+    }
+    let (mut fallos, mut antes) = (0, None);
+    loop {
+        let mut orden = Command::new(&programa);
+        let dicho = salida_de(
+            orden.arg("status").stdin(Stdio::null()),
+            Duration::from_secs(20),
+        );
+        match dicho.as_deref().and_then(leer) {
+            Some((pct, cargando)) => {
+                fallos = 0;
+                si_cambia(
+                    "mouse",
+                    &mut antes,
+                    json!({"level": pct / 100.0, "charging": cargando}),
+                );
+            }
+            None => fallos += 1,
+        }
+        if fallos >= 3 {
+            si_cambia("mouse", &mut antes, Value::Null);
+        }
+        std::thread::sleep(CADA / 2);
+    }
+}
+
+/// Para la barra: el teclado AJAZZ no tiene batería que leer, solo si está. Lo apunta el programa de Periféricos.
+pub fn vigila_teclado() -> Fin {
+    const ARCHIVO: &str = "teclado-estado";
+    let mut vigia = Vigia::nuevo(&[sesion()], LLEGA | WatchFlags::DELETE, false)?;
+    let mut antes = None;
+    loop {
+        let dice = std::fs::read_to_string(sesion().join(ARCHIVO)).unwrap_or_default();
+        let dice = dice.trim();
+        let dice = if ["cable", "enlazado", "perdido", "receptor"].contains(&dice) {
+            dice
+        } else {
+            ""
+        };
+        if antes.as_deref() != Some(dice) {
+            linea("keyboard", dice);
+            antes = Some(dice.to_string());
+        }
+        while !vigia
+            .cambios(None)?
+            .iter()
+            .any(|c| nombre(&c.ruta) == ARCHIVO)
+        {}
     }
 }
 

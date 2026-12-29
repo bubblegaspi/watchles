@@ -2,15 +2,20 @@
 
 use crate::carpetas::{A_MEDIAS, LLEGA, Vigia, acaba_en, nombre};
 use crate::limites::casa;
-use crate::salida::{Fin, aviso};
+use crate::salida::{Fin, aviso, si_cambia};
+use rustix::fs::inotify::WatchFlags;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
+
+fn carpeta() -> PathBuf {
+    std::env::var_os("OSD_DOWNLOAD_DIR")
+        .map_or_else(|| PathBuf::from(casa()).join("Descargas"), PathBuf::from)
+}
 
 pub fn vigila() -> Fin {
-    let carpeta = std::env::var_os("OSD_DOWNLOAD_DIR")
-        .map_or_else(|| PathBuf::from(casa()).join("Descargas"), PathBuf::from);
+    let carpeta = carpeta();
     if !carpeta.is_dir() {
         return Ok(format!("no existe {}", carpeta.display()));
     }
@@ -22,6 +27,112 @@ pub fn vigila() -> Fin {
                 aviso("downloads", ev);
             }
         }
+    }
+}
+
+/// Para la barra: las que van por la mitad. Con alguna en marcha se mide cada segundo; sin ninguna, se espera a que
+/// aparezca un archivo.
+pub fn vigila_a_medias() -> Fin {
+    let carpeta = carpeta();
+    if !carpeta.is_dir() {
+        return Ok(format!("no existe {}", carpeta.display()));
+    }
+    let que = LLEGA | WatchFlags::CREATE | WatchFlags::MOVED_FROM | WatchFlags::DELETE;
+    let mut vigia = Vigia::nuevo(std::slice::from_ref(&carpeta), que, false)?;
+    let (mut van, mut antes): (Vec<AMedias>, _) = (Vec::new(), None);
+    let inicio = Instant::now();
+    loop {
+        let archivos = a_medias(&carpeta);
+        let hay = !archivos.is_empty();
+        van = medir(&van, archivos, inicio.elapsed().as_secs_f64());
+        si_cambia(
+            "halves",
+            &mut antes,
+            van.iter().map(AMedias::json).collect(),
+        );
+        // Las que alguien dejó a medias hace tiempo podrían seguir, pero no corre prisa.
+        let espera = if van.is_empty() { 10 } else { 1 };
+        vigia.cambios(hay.then_some(Duration::from_secs(espera)))?;
+    }
+}
+
+#[derive(Clone, Default, Debug, PartialEq)]
+struct AMedias {
+    archivo: String,
+    bytes: u64,
+    /// Por segundo.
+    va: f64,
+    /// Cuándo creció por última vez, y si hace rato de eso.
+    en: f64,
+    parada: bool,
+}
+
+impl AMedias {
+    fn json(&self) -> Value {
+        json!({"key": self.archivo, "name": bonito(&self.archivo), "bytes": self.bytes, "speed": self.va as u64, "still": self.parada})
+    }
+}
+
+/// Los archivos a medias que hay: el nombre, lo que ocupan y hace cuántos segundos se escribió en ellos.
+fn a_medias(carpeta: &Path) -> Vec<(String, u64, f64)> {
+    let lista = std::fs::read_dir(carpeta).into_iter().flatten().flatten();
+    let mut v: Vec<_> = lista
+        .filter_map(|e| {
+            let n = nombre(&e.path());
+            acaba_en(&n, &[".crdownload", ".part", ".opdownload", ".aria2"]).then_some(())?;
+            let m = e.metadata().ok().filter(|m| m.is_file())?;
+            let hace = SystemTime::now().duration_since(m.modified().ok()?);
+            Some((n, m.len(), hace.map_or(0.0, |d| d.as_secs_f64())))
+        })
+        .collect();
+    v.sort_by(|a, b| a.0.cmp(&b.0));
+    v
+}
+
+fn medir(antes: &[AMedias], archivos: Vec<(String, u64, f64)>, t: f64) -> Vec<AMedias> {
+    let una = |(archivo, bytes, hace): (String, u64, f64)| {
+        let Some(a) = antes.iter().find(|a| a.archivo == archivo) else {
+            // Lo que dejó una descarga cancelada no cuenta.
+            return (hace <= 120.0).then(|| AMedias {
+                archivo,
+                bytes,
+                en: t,
+                ..Default::default()
+            });
+        };
+        if bytes > a.bytes {
+            let v = (bytes - a.bytes) as f64 / (t - a.en).max(0.5);
+            let va = if a.va > 0.0 { a.va * 0.6 + v * 0.4 } else { v };
+            return Some(AMedias {
+                archivo,
+                bytes,
+                va,
+                en: t,
+                parada: false,
+            });
+        }
+        let quieta = t - a.en;
+        let parada = quieta > 8.0;
+        let va = if parada { 0.0 } else { a.va };
+        (quieta <= 600.0).then_some(AMedias {
+            archivo,
+            bytes,
+            va,
+            en: a.en,
+            parada,
+        })
+    };
+    archivos.into_iter().filter_map(una).collect()
+}
+
+/// Cómo se llamará, si se sabe: los navegadores a veces aún no lo dicen.
+fn bonito(archivo: &str) -> &str {
+    let n = archivo.rsplit_once('.').map_or(archivo, |p| p.0);
+    let no_dice = ["Unconfirmed", "Sin confirmar", "No confirmado", "."];
+    if no_dice.iter().any(|p| n.starts_with(p)) {
+        "Descarga"
+    } else {
+        n
     }
 }
 
@@ -77,6 +188,25 @@ fn tamano(bytes: u64) -> String {
 #[cfg(test)]
 mod pruebas {
     use super::*;
+
+    #[test]
+    fn una_a_medias_dice_lo_deprisa_que_va() {
+        let v = |b, hace| vec![("a.iso.part".to_string(), b, hace)];
+        assert!(medir(&[], v(5, 500.0), 0.0).is_empty()); // de una cancelada
+        let a = medir(&[], v(1000, 0.0), 0.0);
+        assert_eq!(
+            (a[0].va, a[0].json()["name"].as_str()),
+            (0.0, Some("a.iso"))
+        );
+        let b = medir(&a, v(3000, 0.0), 1.0);
+        assert_eq!(b[0].va, 2000.0);
+        let c = medir(&b, v(3000, 3.0), 4.0);
+        assert_eq!((c[0].va, c[0].parada), (2000.0, false));
+        let d = medir(&c, v(3000, 9.0), 10.0);
+        assert_eq!((d[0].va, d[0].parada), (0.0, true));
+        assert!(medir(&d, v(3000, 700.0), 700.0).is_empty());
+        assert_eq!(bonito("Sin confirmar 1234.crdownload"), "Descarga");
+    }
 
     #[test]
     fn dice_el_tamano_como_se_lee() {

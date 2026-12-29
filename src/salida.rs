@@ -2,11 +2,30 @@
 
 use serde_json::Value;
 use std::io::Write;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Cómo termina una fuente: `Ok` = aquí no hace falta (y por qué); `Err` = falló y hay que volver a intentarlo.
 pub type Fin = Result<String, String>;
 
+/// Solo se cuenta cómo está todo, para la barra: ni un aviso.
+pub static BARRA: AtomicBool = AtomicBool::new(false);
+
+pub fn para_la_barra() -> bool {
+    BARRA.load(Ordering::Relaxed)
+}
+
+/// Cuenta algo de la barra si ha cambiado.
+pub fn si_cambia(nombre: &str, antes: &mut Option<Value>, ahora: Value) {
+    if antes.as_ref() != Some(&ahora) {
+        linea(nombre, &ahora.to_string());
+        *antes = Some(ahora);
+    }
+}
+
 pub fn aviso(fuente: &str, ev: Value) {
+    if para_la_barra() {
+        return;
+    }
     linea(fuente, &ev.to_string());
 }
 

@@ -19,6 +19,17 @@ Una línea por novedad, en la salida estándar:
 | `- usb retry motivo` / `+ usb` | una fuente falló y se reintenta (de 1 a 30 s) / ya funciona |
 | `- media done motivo` | aquí no hace falta: no se reintenta |
 
+Con `--barra` no da avisos, solo cuenta cómo está todo. Lo usa irishell (`~/Proyectos/irishell`), que lo arranca aparte.
+Además de `sys`, `gpu`, `caps` y `sessions`:
+
+| línea | qué es |
+|---|---|
+| `sound {"sink":{"id","name","volume","muted"},"mic":{…,"used"}}` | la salida y el micrófono, y si alguien lo usa |
+| `bt [{"mac","name","level","icon"}]` | aparatos Bluetooth conectados que dicen su batería |
+| `mouse {"level","charging"}`, `keyboard enlazado` | el ratón ATK y el teclado AJAZZ |
+| `recorder {"pid","since"}` | lo que está grabando la pantalla |
+| `halves [{"key","name","bytes","speed","still"}]` | descargas a medias |
+
 ## Fuentes
 
 | fuente | archivo | de dónde sale |
@@ -44,5 +55,6 @@ salida de audio y `bin/peripherals` para la batería del ratón.
     cargo test --release
     watchles --lista            # las fuentes que dan avisos
     watchles volume usb         # solo esas, para ver qué dicen
+    watchles --barra            # lo que se le cuenta a irishell
 
 No arrancar otro con la fuente `claude` mientras la shell está abierta: los dos se quitarían los avisos.

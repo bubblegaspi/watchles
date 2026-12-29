@@ -2,8 +2,8 @@
 
 use crate::limites::limite;
 use crate::raton::{Poca, evento as poca_bateria};
-use crate::salida::{Fin, aviso};
-use serde_json::json;
+use crate::salida::{Fin, aviso, si_cambia};
+use serde_json::{Value as Json, json};
 use std::collections::HashMap;
 use std::time::Duration;
 use zbus::blocking::fdo::{DBusProxy, ObjectManagerProxy};
@@ -54,6 +54,80 @@ pub fn vigila() -> Fin {
         );
     }
     Err("se cortó la conexión con D-Bus".into())
+}
+
+/// Para la barra: los conectados que dicen su batería. BlueZ avisa de cada cambio.
+pub fn vigila_aparatos() -> Fin {
+    let bus = Connection::system().map_err(mal)?;
+    let nombres = DBusProxy::new(&bus).map_err(mal)?;
+    let senales = MessageIterator::from(&bus);
+    let de_bluez = MatchRule::builder()
+        .msg_type(Type::Signal)
+        .sender("org.bluez")
+        .map_err(mal)?;
+    let se_va = MatchRule::builder()
+        .msg_type(Type::Signal)
+        .sender("org.freedesktop.DBus")
+        .and_then(|r| r.member("NameOwnerChanged"))
+        .and_then(|r| r.arg(0, "org.bluez"))
+        .map_err(mal)?;
+    for r in [de_bluez.build(), se_va.build()] {
+        nombres.add_match_rule(r).map_err(mal)?;
+    }
+    let mut antes = None;
+    si_cambia("bt", &mut antes, aparatos(&bus, &nombres));
+    for m in senales {
+        let m = m.map_err(mal)?;
+        let cabecera = m.header();
+        let importa = match cabecera.member().map(|n| n.as_str()) {
+            Some("NameOwnerChanged" | "InterfacesAdded" | "InterfacesRemoved") => true,
+            // Mientras se buscan aparatos, cada uno cuenta sin parar con qué fuerza llega.
+            Some("PropertiesChanged") => m
+                .body()
+                .deserialize::<(String, HashMap<String, Value>, Vec<String>)>()
+                .is_ok_and(|(que, cambios, _)| {
+                    que == "org.bluez.Battery1"
+                        || que == APARATO
+                            && ["Connected", "Alias"]
+                                .iter()
+                                .any(|c| cambios.contains_key(*c))
+                }),
+            _ => false,
+        };
+        if importa {
+            si_cambia("bt", &mut antes, aparatos(&bus, &nombres));
+        }
+    }
+    Err("se cortó la conexión con D-Bus".into())
+}
+
+fn aparatos(bus: &Connection, nombres: &DBusProxy) -> Json {
+    // Preguntarle a BlueZ lo arrancaría: solo si ya está.
+    let esta = "org.bluez"
+        .try_into()
+        .is_ok_and(|n| nombres.name_has_owner(n).unwrap_or(false));
+    if !esta {
+        return json!([]);
+    }
+    let todo = ObjectManagerProxy::builder(bus)
+        .destination("org.bluez")
+        .and_then(|p| p.path("/"))
+        .and_then(|p| p.build())
+        .and_then(|p| p.get_managed_objects().map_err(Into::into))
+        .unwrap_or_default();
+    let mut v: Vec<_> = todo
+        .values()
+        .filter_map(|i| {
+            let dato = |a: &str, b: &str| i.iter().find(|x| x.0.as_str() == a)?.1.get(b);
+            let (mac, nombre, pct) = bateria(dato)?;
+            let icono = dato(APARATO, "Icon").and_then(|v| v.downcast_ref::<String>().ok());
+            Some((mac, nombre, pct, icono.unwrap_or_default()))
+        })
+        .collect();
+    v.sort_by(|a, b| a.0.cmp(&b.0));
+    v.iter()
+        .map(|(mac, nombre, pct, icono)| json!({"mac": mac, "name": nombre, "level": pct / 100.0, "icon": icono}))
+        .collect()
 }
 
 pub fn vigila_bateria() -> Fin {

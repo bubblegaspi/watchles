@@ -34,6 +34,21 @@ pub fn campos(pid: u32) -> Option<Vec<String>> {
     )
 }
 
+/// Cuándo empezó un proceso, en milisegundos de reloj.
+pub fn nacio(pid: u32) -> Option<u64> {
+    let tics: f64 = campos(pid)?.get(19)?.parse().ok()?;
+    let stat = std::fs::read_to_string("/proc/stat").ok()?;
+    let encendido: f64 = stat
+        .lines()
+        .find_map(|l| l.strip_prefix("btime "))?
+        .trim()
+        .parse()
+        .ok()?;
+    // SAFETY: llamada sin punteros.
+    let por_segundo = unsafe { libc::sysconf(libc::_SC_CLK_TCK) }.max(1) as f64;
+    Some(((encendido + tics / por_segundo) * 1000.0) as u64)
+}
+
 fn tras_nombre(stat: &str) -> Option<&str> {
     stat.rsplit_once(')').map(|p| p.1)
 }

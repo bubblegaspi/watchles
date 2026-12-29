@@ -5,6 +5,7 @@
 //!   - usb retry motivo            una fuente se paró: done (aquí no hace falta) o retry (se vuelve a intentar)
 //!   + usb                         y ya funciona otra vez
 //!
+//! `watchles --barra` no da avisos: solo cuenta cómo está todo, con más cosas (sound, bt, mouse, keyboard, recorder, halves).
 //! `watchles --lista` dice qué fuentes dan avisos. `watchles usb volume` arranca solo esas, para probar.
 
 mod bluetooth;
@@ -48,6 +49,18 @@ const HILOS: &[(&[&str], Fuente)] = &[
     (&["sessions"], claude::vigila_sesiones),
 ];
 
+/// Los de `--barra`.
+const DE_LA_BARRA: &[(&[&str], Fuente)] = &[
+    (&["sound"], sonido::vigila),
+    (&["caps"], luces::vigila),
+    (&["sys", "gpu", "recorder"], sistema::vigila),
+    (&["sessions"], claude::vigila_sesiones),
+    (&["bt"], bluetooth::vigila_aparatos),
+    (&["mouse"], raton::vigila_carga),
+    (&["keyboard"], raton::vigila_teclado),
+    (&["halves"], descargas::vigila_a_medias),
+];
+
 fn main() {
     let pedidas: Vec<String> = std::env::args().skip(1).collect();
     if pedidas.iter().any(|a| a == "--lista") {
@@ -60,9 +73,13 @@ fn main() {
         nombres.iter().for_each(|n| println!("{n}"));
         return;
     }
-    let elegidos: Vec<_> = HILOS
+    let barra = pedidas == ["--barra"];
+    salida::BARRA.store(barra, std::sync::atomic::Ordering::Relaxed);
+    let elegidos: Vec<_> = if barra { DE_LA_BARRA } else { HILOS }
         .iter()
-        .filter(|h| pedidas.is_empty() || h.0.iter().any(|n| pedidas.iter().any(|p| p == n)))
+        .filter(|h| {
+            barra || pedidas.is_empty() || h.0.iter().any(|n| pedidas.iter().any(|p| p == n))
+        })
         .collect();
     if elegidos.is_empty() {
         eprintln!(
@@ -155,10 +172,12 @@ mod pruebas {
 
     #[test]
     fn ninguna_fuente_esta_repetida() {
-        let mut n: Vec<_> = HILOS.iter().flat_map(|h| h.0).collect();
-        let antes = n.len();
-        n.sort();
-        n.dedup();
-        assert_eq!(n.len(), antes);
+        for hilos in [HILOS, DE_LA_BARRA] {
+            let mut n: Vec<_> = hilos.iter().flat_map(|h| h.0).collect();
+            let antes = n.len();
+            n.sort();
+            n.dedup();
+            assert_eq!(n.len(), antes);
+        }
     }
 }
