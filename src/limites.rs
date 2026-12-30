@@ -2,7 +2,7 @@
 //! El archivo se vuelve a leer solo cuando cambia.
 
 use serde_json::Value;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::SystemTime;
 
@@ -44,6 +44,31 @@ pub fn casa() -> String {
     std::env::var("HOME").unwrap_or_else(|_| "/".into())
 }
 
+/// Una carpeta del usuario («PICTURES», «VIDEOS», «DOWNLOAD»), como la diga `user-dirs.dirs`; si no dice nada, `si_no`
+/// en casa.
+pub fn carpeta_de(cual: &str, si_no: &str) -> PathBuf {
+    let casa = PathBuf::from(casa());
+    let config =
+        std::env::var_os("XDG_CONFIG_HOME").map_or_else(|| casa.join(".config"), PathBuf::from);
+    let texto = std::fs::read_to_string(config.join("user-dirs.dirs")).unwrap_or_default();
+    de_user_dirs(&texto, cual, &casa).unwrap_or_else(|| casa.join(si_no))
+}
+
+/// La línea `XDG_<cual>_DIR="$HOME/…"`. Solo valen las rutas enteras, y la casa sola quiere decir que no hay.
+fn de_user_dirs(texto: &str, cual: &str, casa: &Path) -> Option<PathBuf> {
+    let clave = format!("XDG_{cual}_DIR=");
+    let valor = texto
+        .lines()
+        .rev()
+        .find_map(|l| l.trim().strip_prefix(&clave))?
+        .trim_matches('"');
+    let ruta = match valor.strip_prefix("$HOME") {
+        Some(resto) => casa.join(resto.trim_start_matches('/')),
+        None => PathBuf::from(valor),
+    };
+    (ruta.is_absolute() && ruta != casa).then_some(ruta)
+}
+
 /// La carpeta de la sesión, donde van los archivos que no sobreviven a un reinicio.
 pub fn sesion() -> PathBuf {
     std::env::var_os("XDG_RUNTIME_DIR").map_or_else(|| "/tmp".into(), PathBuf::from)
@@ -62,6 +87,16 @@ pub fn ayudante(nombre: &str) -> PathBuf {
 mod pruebas {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn las_carpetas_salen_de_user_dirs() {
+        let casa = Path::new("/home/x");
+        let texto = "XDG_PICTURES_DIR=\"$HOME/Fotos\"\nXDG_VIDEOS_DIR=\"/mnt/v\"\nXDG_MUSIC_DIR=\"$HOME/\"\n";
+        let de = |cual| de_user_dirs(texto, cual, casa);
+        assert_eq!(de("PICTURES"), Some("/home/x/Fotos".into()));
+        assert_eq!(de("VIDEOS"), Some("/mnt/v".into()));
+        assert_eq!((de("MUSIC"), de("DOWNLOAD")), (None, None));
+    }
 
     #[test]
     fn manda_el_ajuste_luego_la_variable_y_luego_lo_normal() {

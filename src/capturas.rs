@@ -1,7 +1,7 @@
 //! Capturas y grabaciones guardadas, y cuándo empieza o termina de grabarse la pantalla.
 
 use crate::carpetas::{LLEGA, Vigia, acaba_en};
-use crate::limites::{casa, sesion};
+use crate::limites::{carpeta_de, sesion};
 use crate::procesos;
 use crate::salida::{Fin, aviso};
 use serde_json::{Value, json};
@@ -17,13 +17,14 @@ const GRABADORES: [&str; 3] = ["wf-recorder", "wl-screenrec", "gpu-screen-reco"]
 const CADA: Duration = Duration::from_secs(1);
 
 pub fn vigila() -> Fin {
-    let dirs = std::env::var("OSD_CAPTURE_DIRS")
-        .unwrap_or_else(|_| format!("{0}/Imágenes/Screenshots:{0}/Vídeos", casa()));
-    let dirs: Vec<PathBuf> = dirs
-        .split(':')
-        .map(PathBuf::from)
-        .filter(|d| d.is_dir())
-        .collect();
+    let dirs: Vec<PathBuf> = match std::env::var("OSD_CAPTURE_DIRS") {
+        Ok(v) => v.split(':').map(PathBuf::from).collect(),
+        Err(_) => vec![
+            carpeta_de("PICTURES", "Pictures").join("Screenshots"),
+            carpeta_de("VIDEOS", "Videos"),
+        ],
+    };
+    let dirs: Vec<PathBuf> = dirs.into_iter().filter(|d| d.is_dir()).collect();
     let mut vigia = if dirs.is_empty() {
         None
     } else {

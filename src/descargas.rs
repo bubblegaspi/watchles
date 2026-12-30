@@ -1,7 +1,7 @@
 //! Una descarga terminó. Los navegadores escriben con otro nombre y lo cambian al acabar; `curl` y compañía escriben y cierran.
 
 use crate::carpetas::{A_MEDIAS, LLEGA, Vigia, acaba_en, nombre};
-use crate::limites::casa;
+use crate::limites::carpeta_de;
 use crate::salida::{Fin, aviso, si_cambia};
 use rustix::fs::inotify::WatchFlags;
 use serde_json::{Value, json};
@@ -11,7 +11,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 fn carpeta() -> PathBuf {
     std::env::var_os("OSD_DOWNLOAD_DIR")
-        .map_or_else(|| PathBuf::from(casa()).join("Descargas"), PathBuf::from)
+        .map_or_else(|| carpeta_de("DOWNLOAD", "Downloads"), PathBuf::from)
 }
 
 pub fn vigila() -> Fin {
